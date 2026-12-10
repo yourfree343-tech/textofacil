@@ -1,4 +1,4 @@
-; Instalador de TextoFácil (Inno Setup 6). Lo compila build.py:
+﻿; Instalador de TextoFácil (Inno Setup 6). Lo compila build.py:
 ;   ISCC.exe /DMyAppVersion=1.0.0 installer\TextoFacil.iss
 ; Se instala por usuario (sin administrador), así las actualizaciones automáticas no piden permisos.
 ; Este archivo debe guardarse en UTF-8 con BOM (por las tildes); build.py se encarga.
