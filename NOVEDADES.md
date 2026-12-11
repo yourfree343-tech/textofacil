@@ -1,5 +1,20 @@
 # Novedades
 
+## 1.1.0
+- **Encabezado y pie de página** con texto a la izquierda, en el centro y a la derecha, número de página, «Página X de Y»
+  y fecha. Se ven en la página, salen al imprimir y en el PDF, y se guardan y se abren en Word. Doble clic en el margen
+  de arriba o de abajo para cambiarlos.
+- **Índice automático** con los títulos y sus páginas (con puntos hasta el número), y **Actualizar índice**.
+- **Panel de navegación** con los títulos del documento para ir a cada apartado.
+- **Plantillas**: carta formal, currículum, informe (con índice), factura sencilla y acta de reunión.
+- **Copiar formato** (Ctrl+Mayús+C): copia el formato de un texto y aplícalo a otro.
+- **Autocorrección** mientras escribes: mayúscula al empezar la frase, «DOs MAyúsculas», (c) → ©, -> → →, ... → ….
+- **Tablas**: color de fondo de las celdas y tablas sin bordes (se guardan en Word).
+- **Ordenar párrafos** de la A a la Z o al revés.
+- **Leer en voz alta** con la voz de Windows y **dictar** con el dictado de Windows (Windows + H).
+- **Propiedades del documento** (título, asunto, autor, palabras clave) y **pantalla completa** (F11).
+- Las tabulaciones de los párrafos se conservan al abrir y guardar en Word.
+
 ## 1.0.0
 Primera versión de TextoFácil, procesador de textos:
 - Vista de páginas con su tamaño y márgenes reales, saltos de página y número de página.

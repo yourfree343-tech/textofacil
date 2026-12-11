@@ -7,15 +7,17 @@ valores por defecto del documento → tema), para que se vea como en Word. Al gu
 Se conservan: texto, negrita, cursiva, subrayado, tachado, fuente, tamaño, color, resaltado, superíndice y
 subíndice, alineación, sangrías, espaciado, interlineado, títulos (Título, Título 1-6, Cita…), listas con
 viñetas y numeradas (con niveles), tablas (con celdas combinadas), imágenes, enlaces, saltos de página,
-tamaño y márgenes de la página y el número de página en el pie.
-No se conservan (y se avisa al abrir): encabezados y pies con texto, notas al pie, comentarios, cuadros de texto.
+tamaño y márgenes de la página, encabezado y pie de página (texto y campos de página, total y fecha),
+tabulaciones, sombreado de celdas, índice (estilos «toc N») y propiedades del documento.
+No se conservan (y se avisa al abrir): imágenes en el encabezado o el pie, notas al pie, comentarios, cuadros de texto.
 """
 import io
 import re
 import uuid
 
 from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT, WD_TAB_LEADER
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -25,8 +27,9 @@ from docx.text.paragraph import Paragraph
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QUrl
 from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QTextBlockFormat, QTextCharFormat, QTextCursor,
                            QTextDocument, QTextFormat, QTextImageFormat, QTextLength,
-                           QTextListFormat, QTextTableFormat)
+                           QTextListFormat, QTextOption, QTextTableFormat)
 
+from . import headfoot
 from . import styles as S
 
 PX_PER_PT = 96 / 72
@@ -55,11 +58,107 @@ ALIGN_IN = {WD_ALIGN_PARAGRAPH.CENTER: "center", WD_ALIGN_PARAGRAPH.RIGHT: "righ
 
 
 class Page(dict):
-    """Tamaño (mm), márgenes (mm: arriba, derecha, abajo, izquierda) y número de página."""
+    """Tamaño (mm), márgenes (mm: arriba, derecha, abajo, izquierda), número de página, encabezado y pie
+    (tres textos cada uno: izquierda, centro, derecha) y propiedades del documento."""
 
     def __init__(self, **kw):
-        super().__init__(w=210.0, h=297.0, margins=[25.0, 25.0, 25.0, 25.0], page_numbers=False)
+        super().__init__(w=210.0, h=297.0, margins=[25.0, 25.0, 25.0, 25.0], page_numbers=False,
+                         header=["", "", ""], footer=["", "", ""], props={})
         self.update(kw)
+
+
+PROPS = (("title", "Título"), ("subject", "Asunto"), ("author", "Autor"), ("keywords", "Palabras clave"))
+TAB_ALIGN = {"left": 0, "right": 1, "center": 2}      # QTextOption.TabType
+
+
+# ---------------------------------------------------------- encabezado y pie
+def _field_token(instr):
+    w = (instr or "").strip().split()
+    w = w[0].upper() if w else ""
+    if w == "PAGE":
+        return "{p}"
+    if w in ("NUMPAGES", "SECTIONPAGES"):
+        return "{n}"
+    if w in ("DATE", "TIME", "CREATEDATE", "SAVEDATE", "PRINTDATE"):
+        return "{fecha}"
+    return None
+
+
+def hf_paragraph_text(p_el):
+    """Texto de un párrafo de encabezado o pie, con los campos convertidos en {p}, {n} y {fecha}."""
+    out = []
+    st = {"mode": None, "instr": ""}
+
+    def walk(el):
+        for ch in el:
+            t = ch.tag
+            if t in (qn("w:pPr"), qn("w:rPr")):
+                continue
+            if t == qn("w:fldSimple"):
+                tok = _field_token(ch.get(qn("w:instr")))
+                if tok:
+                    out.append(tok)
+                else:
+                    walk(ch)
+                continue
+            if t == qn("w:fldChar"):
+                typ = ch.get(qn("w:fldCharType"))
+                if typ == "begin":
+                    st["mode"], st["instr"] = "instr", ""
+                elif typ == "separate":
+                    tok = _field_token(st["instr"])
+                    if tok:
+                        out.append(tok)
+                        st["mode"] = "skip"
+                    else:
+                        st["mode"] = None
+                elif typ == "end":
+                    st["mode"] = None
+                continue
+            if t == qn("w:instrText"):
+                st["instr"] += ch.text or ""
+                continue
+            if t == qn("w:t"):
+                if st["mode"] not in ("skip", "instr"):
+                    out.append(ch.text or "")
+                continue
+            if t == qn("w:tab"):
+                out.append("\t")
+                continue
+            if t in (qn("w:br"), qn("w:cr")):
+                out.append("\n")
+                continue
+            walk(ch)
+    walk(p_el)
+    return "".join(out)
+
+
+def read_hf(part):
+    """Encabezado o pie de python-docx → [izquierda, centro, derecha]."""
+    res = [[], [], []]
+    for para in part.paragraphs:
+        text = hf_paragraph_text(para._p)
+        for line in text.split("\n"):
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            if len(parts) == 1:
+                al = para.alignment
+                if al is None and para.style is not None:
+                    al = para.style.paragraph_format.alignment
+                pos = {WD_ALIGN_PARAGRAPH.CENTER: 1, WD_ALIGN_PARAGRAPH.RIGHT: 2}.get(al, 0)
+                vals = ["", "", ""]
+                vals[pos] = parts[0]
+            elif len(parts) == 2:
+                stops = [t.alignment for t in para.paragraph_format.tab_stops]
+                only_right = stops and all(s == WD_TAB_ALIGNMENT.RIGHT for s in stops if s != WD_TAB_ALIGNMENT.CLEAR)
+                vals = [parts[0], "", parts[1]] if only_right else [parts[0], parts[1], ""]
+            else:
+                vals = [parts[0], parts[1], " ".join(x for x in parts[2:] if x)]
+            for k in range(3):
+                if vals[k].strip():
+                    res[k].append(vals[k].strip())
+    return ["\n".join(x) for x in res]
 
 
 # ================================================================ abrir
@@ -208,6 +307,11 @@ class _Reader:
             page["margins"] = [s.top_margin.mm, s.right_margin.mm, s.bottom_margin.mm, s.left_margin.mm]
         except Exception:
             pass
+        try:
+            cp = self.d.core_properties
+            page["props"] = {k: (getattr(cp, k) or "") for k, _ in PROPS if getattr(cp, k, None)}
+        except Exception:
+            pass
         return page
 
     def _body(self, parent, cur, first):
@@ -248,6 +352,21 @@ class _Reader:
             bf.setLineHeight(ls.pt * PX_PER_PT, S.LH_MINIMUM)
         elif self.def_line != 1.0:
             bf.setLineHeight(self.def_line * 100, S.LH_PROPORTIONAL)
+        try:
+            tabs = []
+            for ts in para.paragraph_format.tab_stops:
+                if ts.alignment in (WD_TAB_ALIGNMENT.CLEAR,):
+                    continue
+                kind = {WD_TAB_ALIGNMENT.RIGHT: "right", WD_TAB_ALIGNMENT.CENTER: "center"}.get(ts.alignment, "left")
+                tabs.append(QTextOption.Tab(ts.position.pt * PX_PER_PT, QTextOption.TabType(TAB_ALIGN[kind])))
+            if tabs:
+                bf.setTabPositions(tabs)
+        except Exception:
+            pass
+        sname = (para.style.name or "").lower() if para.style is not None else ""
+        m = re.match(r"toc (\d)$", sname)
+        if m:
+            bf.setProperty(S.TOC_PROP, min(3, int(m.group(1))))
         if self._para_attr(para, lambda pf: pf.page_break_before) or self.pending_break:
             bf.setPageBreakPolicy(QTextFormat.PageBreak_AlwaysBefore)
             self.pending_break = False
@@ -417,7 +536,12 @@ class _Reader:
             first[0] = False
         tf = QTextTableFormat()
         tf.setBorderCollapse(True)
-        tf.setBorder(1)
+        style_name = table.style.name if table.style is not None else "Normal Table"
+        tblpr = table._tbl.tblPr
+        no_borders = (style_name in ("Normal Table", "Tabla normal")
+                      and (tblpr is None or tblpr.find(qn("w:tblBorders")) is None)
+                      and table._tbl.find(".//" + qn("w:tcBorders")) is None)
+        tf.setBorder(0 if no_borders else 1)
         tf.setBorderBrush(QBrush(QColor("#9aa0a6")))
         tf.setCellPadding(4)
         tf.setCellSpacing(0)
@@ -446,6 +570,12 @@ class _Reader:
             if vm == "continue":
                 continue
             cell = qt.cellAt(ri, c)
+            tcpr = tc.tcPr
+            shd = tcpr.find(qn("w:shd")) if tcpr is not None else None
+            if shd is not None and shd.get(qn("w:fill")) not in (None, "auto", "FFFFFF", "ffffff"):
+                cfmt = cell.format().toTableCellFormat()
+                cfmt.setBackground(QColor("#" + shd.get(qn("w:fill"))))
+                cell.setFormat(cfmt)
             cc = cell.firstCursorPosition()
             f = [True]
             for el in tc.iterchildren():
@@ -463,17 +593,17 @@ class _Reader:
         body = self.d.element.body
         xml_has = lambda tag: body.find(".//" + qn(tag)) is not None  # noqa: E731
         try:
-            for s in self.d.sections:
-                for part, name in ((s.footer, "pie de página"), (s.header, "encabezado")):
-                    if part.is_linked_to_previous and s is not self.d.sections[0]:
-                        continue
-                    xml = part._element.xml
-                    text = "".join(p.text for p in part.paragraphs).strip()
-                    if "PAGE" in xml and name == "pie de página":
-                        page["page_numbers"] = True
-                        text = re.sub(r"\d+", "", text).strip()
-                    if text:
-                        self.warnings.append(f"un {name} con texto")
+            sec = self.d.sections[0]
+            for part, key in ((sec.header, "header"), (sec.footer, "footer")):
+                if part.is_linked_to_previous:
+                    continue
+                page[key] = read_hf(part)
+                el = part._element
+                if el.find(".//" + qn("w:drawing")) is not None or el.find(".//" + qn("w:pict")) is not None:
+                    self.warnings.append("imágenes o formas en el encabezado o el pie")
+            if page["footer"][1].strip() == "{p}":
+                page["page_numbers"] = True
+                page["footer"][1] = ""
         except Exception:
             pass
         if xml_has("w:footnoteReference") or xml_has("w:endnoteReference"):
@@ -513,20 +643,78 @@ class _Writer:
         rf = rpr.get_or_add_rFonts()
         for k in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
             rf.set(qn(k), f.family())
-        if self.page.get("page_numbers"):
-            p = s.footer.paragraphs[0]
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            fld = OxmlElement("w:fldSimple")
-            fld.set(qn("w:instr"), "PAGE")
-            r = OxmlElement("w:r")
-            t = OxmlElement("w:t")
-            t.text = "1"
-            r.append(t)
-            fld.append(r)
-            p._p.append(fld)
+        head, foot = headfoot.effective(self.page)
+        width = self.page["w"] - l - r
+        for part, vals in ((s.header, head), (s.footer, foot)):
+            if any(v.strip() for v in vals):
+                self._write_hf(part, vals, width)
+        cp = self.d.core_properties
+        props = self.page.get("props") or {}
+        for k, _ in PROPS:
+            setattr(cp, k, props.get(k, "") or "")
+        cp.comments = ""
+        cp.last_modified_by = ""
+        cp.revision = 1
         # el documento base trae un párrafo vacío: se quita
         for p in list(self.d.paragraphs):
             p._p.getparent().remove(p._p)
+
+    def _write_hf(self, part, vals, width_mm):
+        """Escribe un encabezado o pie: una línea por párrafo, con tabulaciones centrada y derecha."""
+        part.is_linked_to_previous = False
+        cols = [v.split("\n") if v.strip() else [] for v in vals]
+        n = max(len(c) for c in cols)
+        used = [k for k in range(3) if cols[k]]
+        first = part.paragraphs[0]
+        for i in range(n):
+            p = first if i == 0 else part.add_paragraph()
+            if len(used) == 1:
+                k = used[0]
+                p.alignment = (WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT)[k]
+                self._hf_text(p, cols[k][i] if i < len(cols[k]) else "")
+                continue
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            ppr = p._p.get_or_add_pPr()
+            tabs = OxmlElement("w:tabs")
+            for pos in (4680, 9360):            # las del estilo Encabezado/Pie de la plantilla: se anulan
+                t = OxmlElement("w:tab")
+                t.set(qn("w:val"), "clear")
+                t.set(qn("w:pos"), str(pos))
+                tabs.append(t)
+            for val, pos in (("center", width_mm / 2), ("right", width_mm)):
+                t = OxmlElement("w:tab")
+                t.set(qn("w:val"), val)
+                t.set(qn("w:pos"), str(int(round(pos * 1440 / 25.4))))
+                tabs.append(t)
+            ppr.append(tabs)
+            for k in range(3):
+                if k:
+                    p.add_run().add_tab()
+                self._hf_text(p, cols[k][i] if i < len(cols[k]) else "")
+
+    @staticmethod
+    def _hf_text(p, text):
+        for piece in re.split(r"(\{p\}|\{n\}|\{fecha\})", text):
+            if not piece:
+                continue
+            instr = {"{p}": "PAGE", "{n}": "NUMPAGES", "{fecha}": 'DATE \\@ "dd/MM/yyyy"'}.get(piece)
+            if instr is None:
+                r = p.add_run(piece)
+                r.font.size = Pt(headfoot.SIZE_PT)
+                continue
+            fld = OxmlElement("w:fldSimple")
+            fld.set(qn("w:instr"), instr)
+            r = OxmlElement("w:r")
+            rpr = OxmlElement("w:rPr")
+            sz = OxmlElement("w:sz")
+            sz.set(qn("w:val"), str(headfoot.SIZE_PT * 2))
+            rpr.append(sz)
+            r.append(rpr)
+            t = OxmlElement("w:t")
+            t.text = headfoot.today() if piece == "{fecha}" else "1"
+            r.append(t)
+            fld.append(r)
+            p._p.append(fld)
 
     def write(self):
         self._frame(self.q.rootFrame(), self.d)
@@ -567,7 +755,14 @@ class _Writer:
             p.style = self.d.styles[self._style_name(key, block)]
         except KeyError:
             pass
+        toc = bf.property(S.TOC_PROP)
+        if toc:
+            p.style = self._toc_style(int(toc))
         pf = p.paragraph_format
+        for tab in bf.tabPositions():
+            kind = {1: WD_TAB_ALIGNMENT.RIGHT, 2: WD_TAB_ALIGNMENT.CENTER}.get(int(tab.type.value), WD_TAB_ALIGNMENT.LEFT)
+            pf.tab_stops.add_tab_stop(Pt(tab.position / PX_PER_PT), kind,
+                                      WD_TAB_LEADER.DOTS if toc and kind == WD_TAB_ALIGNMENT.RIGHT else WD_TAB_LEADER.SPACES)
         al = S.align_name(bf.alignment())
         if al != "left":
             p.alignment = {"center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT,
@@ -595,6 +790,17 @@ class _Writer:
             it += 1
         if bf.pageBreakPolicy() & QTextFormat.PageBreak_AlwaysAfter:
             p.add_run().add_break(WD_BREAK.PAGE)
+
+    def _toc_style(self, lvl):
+        name = f"toc {lvl}"
+        try:
+            return self.d.styles[name]
+        except KeyError:
+            st = self.d.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+            st.base_style = self.d.styles["Normal"]
+            st.paragraph_format.left_indent = Pt(11 * (lvl - 1))
+            st.paragraph_format.space_after = Pt(5)
+            return st
 
     def _fragment(self, frag, p):
         cf = frag.charFormat()
@@ -684,10 +890,11 @@ class _Writer:
     def _table(self, qt, container):
         rows, cols = qt.rows(), qt.columns()
         t = container.add_table(rows=rows, cols=cols)
-        try:
-            t.style = self.d.styles["Table Grid"]
-        except KeyError:
-            pass
+        if qt.format().border() > 0:
+            try:
+                t.style = self.d.styles["Table Grid"]
+            except KeyError:
+                pass
         done = set()
         for r in range(rows):
             for c in range(cols):
@@ -698,6 +905,14 @@ class _Writer:
                 dc = t.cell(cell.row(), cell.column())
                 if cell.rowSpan() > 1 or cell.columnSpan() > 1:
                     dc = dc.merge(t.cell(cell.row() + cell.rowSpan() - 1, cell.column() + cell.columnSpan() - 1))
+                bg = cell.format().background()
+                if bg.style() != Qt.NoBrush and bg.color().alpha() > 0:
+                    tcpr = dc._tc.get_or_add_tcPr()
+                    shd = OxmlElement("w:shd")
+                    shd.set(qn("w:val"), "clear")
+                    shd.set(qn("w:color"), "auto")
+                    shd.set(qn("w:fill"), bg.color().name()[1:].upper())
+                    tcpr.append(shd)
                 # contenido: los bloques de la celda
                 first_p = dc.paragraphs[0]
                 first_p._p.getparent().remove(first_p._p)

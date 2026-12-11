@@ -3,11 +3,11 @@ import base64
 import os
 import re
 
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, Qt, QUrl
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, QUrl
 from PySide6.QtGui import (QAbstractTextDocumentLayout, QFont, QPageLayout, QPageSize, QPainter, QPdfWriter,
                            QTextCursor, QTextDocument, QTextDocumentWriter)
 
-from . import docxio
+from . import docxio, headfoot
 from . import styles as S
 from .docxio import Page
 
@@ -146,7 +146,7 @@ def render_pages(doc, page, device, page_numbers=None, pages=None, new_page=None
     pw, ph = page["w"] * MM, page["h"] * MM
     n = c.pageCount()
     want = [i for i in range(n) if pages is None or i in pages]
-    numbers = page.get("page_numbers") if page_numbers is None else page_numbers
+    pg = page if page_numbers is None else dict(page, page_numbers=page_numbers)
     p = QPainter(device)
     if not p.isActive():
         raise OSError("No se pudo empezar a dibujar las páginas.")
@@ -164,17 +164,12 @@ def render_pages(doc, page, device, page_numbers=None, pages=None, new_page=None
         ctx = QAbstractTextDocumentLayout.PaintContext()
         ctx.clip = clip
         layout.draw(p, ctx)
+        headfoot.draw_leaders(p, c, i * ph, (i + 1) * ph)
         p.restore()
-        if numbers:
-            p.save()
-            p.scale(scale, scale)
-            f = QFont(c.defaultFont().family())
-            f.setPointSizeF(10)
-            p.setFont(f)
-            p.setPen(Qt.black)
-            bottom = page["margins"][2] * MM
-            p.drawText(QRectF(0, ph - bottom / 2 - 10, pw, 20), Qt.AlignCenter, str(i + 1))
-            p.restore()
+        p.save()
+        p.scale(scale, scale)
+        headfoot.draw(p, pg, i, n, c.defaultFont().family())
+        p.restore()
     p.end()
     return len(want)
 
@@ -191,6 +186,6 @@ def export_pdf(doc, page, path, title=""):
     w = QPdfWriter(path)
     w.setResolution(300)
     w.setPageLayout(page_layout(page))
-    w.setTitle(title)
+    w.setTitle((page.get("props") or {}).get("title") or title)
     w.setCreator("TextoFácil")
     return render_pages(doc, page, w)

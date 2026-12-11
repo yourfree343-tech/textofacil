@@ -335,3 +335,130 @@ SYMBOLS = "€ £ $ ¢ © ® ™ « » “ ” ‘ ’ — – … • · ° ± 
 def symbol_list():
     return SYMBOLS.split()
 
+
+
+class HeaderFooterDialog(QDialog):
+    """Encabezado y pie de página: tres huecos cada uno, con botones para los campos."""
+    PRESETS = [("(elegir un modelo…)", None),
+               ("Número de página abajo en el centro", (["", "", ""], ["", "{p}", ""])),
+               ("«Página X de Y» abajo a la derecha", (["", "", ""], ["", "", "Página {p} de {n}"])),
+               ("Título arriba y número abajo", (["{titulo}", "", "{fecha}"], ["", "{p}", ""])),
+               ("Sin encabezado ni pie", (["", "", ""], ["", "", ""]))]
+
+    def __init__(self, parent, head, foot, title="", focus="header"):
+        super().__init__(parent)
+        self.setWindowTitle("Encabezado y pie de página")
+        self.setMinimumWidth(640)
+        self._title = title
+        lay = QVBoxLayout(self)
+        self.preset = QComboBox()
+        for name, data in self.PRESETS:
+            self.preset.addItem(name, data)
+        self.preset.currentIndexChanged.connect(self._preset)
+        lay.addWidget(self.preset)
+        g = QGridLayout()
+        g.addWidget(QLabel(""), 0, 0)
+        for k, t in enumerate(("Izquierda", "Centro", "Derecha")):
+            lab = QLabel(t)
+            lab.setObjectName("muted")
+            g.addWidget(lab, 0, k + 1)
+        self.edits = {}
+        for row, (part, name, vals) in enumerate((("header", "Encabezado", head), ("footer", "Pie", foot)), 1):
+            g.addWidget(QLabel(name), row, 0)
+            for k in range(3):
+                e = QLineEdit(vals[k].replace("\n", " / "))
+                e.setPlaceholderText("(vacío)")
+                g.addWidget(e, row, k + 1)
+                self.edits[(part, k)] = e
+        lay.addLayout(g)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Insertar en la casilla elegida:"))
+        for tok, label in (("{p}", "Nº de página"), ("{n}", "Total de páginas"), ("{fecha}", "Fecha")):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, t=tok: self._insert(t))
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        n = QLabel("Para escribir varias líneas en una casilla, sepáralas con « / ». Los campos {p}, {n} y {fecha} "
+                   "se cambian por el número de página, el total y la fecha de hoy.")
+        n.setObjectName("muted")
+        n.setWordWrap(True)
+        lay.addWidget(n)
+        lay.addWidget(_buttons(self))
+        self._last = self.edits[(focus, 1)]
+        for e in self.edits.values():
+            e.installEventFilter(self)
+        self._last.setFocus()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == ev.Type.FocusIn and isinstance(obj, QLineEdit):
+            self._last = obj
+        return False
+
+    def _insert(self, tok):
+        self._last.insert(tok)
+        self._last.setFocus()
+
+    def _preset(self, i):
+        d = self.preset.itemData(i)
+        if not d:
+            return
+        for part, vals in zip(("header", "footer"), d):
+            for k in range(3):
+                self.edits[(part, k)].setText(vals[k].replace("{titulo}", self._title))
+
+    def values(self):
+        out = {}
+        for part in ("header", "footer"):
+            out[part] = [" / ".join(x.strip() for x in self.edits[(part, k)].text().split(" / ")).strip()
+                         .replace(" / ", "\n") for k in range(3)]
+        return out["header"], out["footer"]
+
+
+class PropertiesDialog(QDialog):
+    def __init__(self, parent, props, info_rows):
+        super().__init__(parent)
+        self.setWindowTitle("Propiedades del documento")
+        self.setMinimumWidth(460)
+        from .docxio import PROPS
+        f = QFormLayout(self)
+        self.edits = {}
+        for k, label in PROPS:
+            e = QLineEdit(props.get(k, ""))
+            f.addRow(label, e)
+            self.edits[k] = e
+        for a, b in info_rows:
+            v = QLabel(b)
+            v.setObjectName("muted")
+            f.addRow(a, v)
+        n = QLabel("Se guardan dentro del documento de Word (Archivo › Información en Word).")
+        n.setObjectName("muted")
+        n.setWordWrap(True)
+        f.addRow(n)
+        f.addRow(_buttons(self))
+
+    def values(self):
+        return {k: e.text().strip() for k, e in self.edits.items() if e.text().strip()}
+
+
+class TemplateDialog(QDialog):
+    def __init__(self, parent, templates):
+        super().__init__(parent)
+        self.setWindowTitle("Nuevo desde plantilla")
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Elige una plantilla. Cambia los textos entre corchetes por los tuyos."))
+        self.list = QListWidget()
+        for key, name, desc in templates:
+            it = QListWidgetItem(f"{name}\n{desc}")
+            it.setData(256, key)
+            self.list.addItem(it)
+        self.list.setCurrentRow(0)
+        self.list.setMinimumSize(420, 300)
+        self.list.itemDoubleClicked.connect(lambda _i: self.accept())
+        lay.addWidget(self.list)
+        lay.addWidget(_buttons(self, "Crear"))
+
+    def key(self):
+        it = self.list.currentItem()
+        return it.data(256) if it else None

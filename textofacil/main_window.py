@@ -2,20 +2,22 @@
 import json
 import os
 import re
+import unicodedata
 import uuid
 
 from PySide6.QtCore import QDate, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat, QTextFrameFormat, QTextLength,
                            QTextListFormat, QTextTableFormat)
 from PySide6.QtWidgets import (QApplication, QColorDialog, QComboBox, QFileDialog, QFontComboBox, QFontDialog, QFrame,
                                QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton,
-                               QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
+                               QDockWidget, QTreeWidget, QTreeWidgetItem)
 
-from . import APP_NAME, SETTINGS, __publisher__, __version__, fileio, icons, spell, theme
+from . import APP_NAME, SETTINGS, __publisher__, __version__, fileio, headfoot, icons, speech, spell, templates, theme
 from . import styles as S
-from .dialogs import (FindDialog, ImageSizeDialog, LinkDialog, PageSetupDialog, ParagraphDialog, TableDialog,
-                      symbol_list)
+from .dialogs import (FindDialog, HeaderFooterDialog, ImageSizeDialog, LinkDialog, PageSetupDialog, ParagraphDialog,
+                      PropertiesDialog, TableDialog, TemplateDialog, symbol_list)
 from .docxio import Page
 from .editor import PageEdit
 from .icon import make_icon, make_pixmap
@@ -102,6 +104,7 @@ class MainWindow(QMainWindow):
         self.mark_color = QColor(self.settings.value("color/mark", "#ffff00"))
         self.find_dlg = None
         self._syncing = False
+        self.auto_on = self.settings.value("autocorrect", True) in (True, "true")
 
         self.stack = QStackedWidget()
         self.welcome_host = QWidget()
@@ -118,6 +121,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
 
         self.doc_actions = []
+        self._build_nav()
         self._build_actions()
         self.status_page = QLabel("")
         self.status_words = QLabel("")
@@ -126,6 +130,9 @@ class MainWindow(QMainWindow):
             self.statusBar().addPermanentWidget(w)
         self.statusBar().setSizeGripEnabled(False)
         self._count_timer = QTimer(self, singleShot=True, interval=400, timeout=self._update_counts)
+        self._nav_timer = QTimer(self, singleShot=True, interval=700, timeout=self.refresh_nav)
+        self._esc = QShortcut(QKeySequence(Qt.Key_Escape), self, activated=lambda: self.toggle_fullscreen(False))
+        self._esc.setEnabled(False)
         self.apply_theme(self.theme_mode)
         self._update_ui()
         state = self.settings.value("window/state")
@@ -238,6 +245,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(12)
         for text, ic, slot, primary in (("Documento en blanco", "file_plus", self.new_doc, True),
+                                        ("Desde plantilla", "template", self.new_from_template, False),
                                         ("Abrir documento", "open", self.open_dialog, False)):
             b = QPushButton("  " + text)
             b.setObjectName("bigaction")
@@ -336,7 +344,9 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Archivo")
         self.a_new = A("Nuevo", self.new_doc, "Ctrl+N", False, icon="file_plus")
         self.a_open = A("Abrir…", self.open_dialog, "Ctrl+O", False, icon="open")
+        self.a_template = A("Nuevo desde plantilla…", self.new_from_template, "Ctrl+Shift+N", False, icon="template")
         m.addAction(self.a_new)
+        m.addAction(self.a_template)
         m.addAction(self.a_open)
         self.recent_menu = m.addMenu("Abrir recientes")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
@@ -352,6 +362,8 @@ class MainWindow(QMainWindow):
         self.a_print = A("Imprimir…", self.print_doc, "Ctrl+P", icon="print")
         m.addAction(self.a_page)
         m.addAction(self.a_print)
+        m.addSeparator()
+        m.addAction(A("Propiedades del documento…", self.doc_properties))
         m.addSeparator()
         m.addAction(A("Cerrar pestaña", lambda: self.close_tab(self.tabs.currentIndex()), "Ctrl+W"))
         m.addAction(A("Salir", self.close, "Alt+F4", False))
@@ -381,6 +393,11 @@ class MainWindow(QMainWindow):
         for a in (self.a_image, self.a_table, self.a_link, self.a_break):
             m.addAction(a)
         m.addSeparator()
+        self.a_headfoot = A("Encabezado y pie de página…", lambda: self.header_footer(), icon="headfoot")
+        m.addAction(self.a_headfoot)
+        self.a_toc = A("Índice (tabla de contenido)", self.insert_toc, icon="toc")
+        m.addAction(self.a_toc)
+        m.addSeparator()
         m.addAction(A("Fecha de hoy", self.insert_date))
         sm = m.addMenu("Símbolo")
         self.doc_actions.append(sm.menuAction())
@@ -398,6 +415,9 @@ class MainWindow(QMainWindow):
         self.a_sub = A("Subíndice", lambda on: self.set_char(valign="sub" if on else None), "Ctrl+=", checkable=True)
         for a in (self.a_bold, self.a_italic, self.a_under, self.a_strike, self.a_sup, self.a_sub):
             m.addAction(a)
+        self.a_painter = A("Copiar formato", self.toggle_painter, "Ctrl+Shift+C", icon="brush", checkable=True,
+                           tip="Copiar formato: copia el formato de donde está el cursor y aplícalo a otro texto")
+        m.addAction(self.a_painter)
         m.addAction(A("Fuente…", self.font_dialog, "Ctrl+D"))
         m.addAction(A("Aumentar tamaño", lambda: self.step_size(1), "Ctrl+]"))
         m.addAction(A("Reducir tamaño", lambda: self.step_size(-1), "Ctrl+["))
@@ -445,8 +465,33 @@ class MainWindow(QMainWindow):
         self.a_next_err = A("Siguiente falta de ortografía", self.next_error, "F7", icon="spell")
         m.addAction(self.a_next_err)
         m.addAction(A("Contar palabras…", self.word_count))
+        self.a_auto = A("Autocorrección mientras escribo", self.toggle_autocorrect, needs_doc=False, checkable=True,
+                        tip="Mayúscula al empezar la frase, DOs MAyúsculas, (c) → ©, -> → →, ... → …")
+        self.a_auto.setChecked(self.auto_on)
+        m.addAction(self.a_auto)
+        m.addSeparator()
+        m.addAction(A("Actualizar índice", self.update_toc))
+        som = m.addMenu("Ordenar párrafos")
+        self.doc_actions.append(som.menuAction())
+        som.addAction(A("De la A a la Z", lambda: self.sort_paragraphs(False)))
+        som.addAction(A("De la Z a la A", lambda: self.sort_paragraphs(True)))
+        m.addSeparator()
+        self.a_read = A("Leer en voz alta", self.read_aloud, "Ctrl+Shift+Space", icon="speaker",
+                        tip="Lee la selección o desde el cursor")
+        m.addAction(self.a_read)
+        m.addAction(A("Detener la lectura", self.stop_reading, needs_doc=False))
+        m.addAction(A("Dictar (Windows + H)", self.dictate, icon="mic"))
         # ----- Ver
         m = mb.addMenu("&Ver")
+        self.a_nav = self.nav_dock.toggleViewAction()
+        self.a_nav.setText("Panel de navegación")
+        self._ic(self.a_nav, "nav")
+        m.addAction(self.a_nav)
+        self.a_full = A("Pantalla completa", lambda on: self.toggle_fullscreen(on), "F11", needs_doc=False,
+                        checkable=True)
+        m.addAction(self.a_full)
+        self.addAction(self.a_full)
+        m.addSeparator()
         tm = m.addMenu("Tema")
         self.theme_actions = {}
         g = QActionGroup(self)
@@ -493,6 +538,8 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addAction(self.a_find)
         tb.addAction(self.a_next_err)
+        tb.addAction(self.a_read)
+        tb.addAction(self.a_nav)
         tb.addWidget(_spacer())
         self.theme_btn = QToolButton()
         self.theme_btn.setToolTip("Cambiar entre tema claro y oscuro")
@@ -553,6 +600,7 @@ class MainWindow(QMainWindow):
         self.line_btn.setMenu(lm)
         fb.addWidget(self.line_btn)
         fb.addSeparator()
+        fb.addAction(self.a_painter)
         fb.addAction(self.a_clear)
         fb.setStyleSheet("QToolButton::menu-button { border: none; background: transparent; width: 12px; }")
         self.format_bar = fb
@@ -611,6 +659,10 @@ class MainWindow(QMainWindow):
         ed.currentCharFormatChanged.connect(lambda _f, v=v: v is self.view and self._sync_format())
         ed.pagesChanged.connect(lambda v=v: v is self.view and self._count_timer.start())
         ed.openRequested.connect(self.open_path)
+        ed.headerRequested.connect(lambda part, v=v: v is self.view and self.header_footer(part))
+        ed.painterDone.connect(lambda: self.a_painter.setChecked(False))
+        ed.autocorrect = self.auto_on
+        doc.contentsChanged.connect(lambda v=v: v is self.view and self.nav_dock.isVisible() and self._nav_timer.start())
         doc.modificationChanged.connect(lambda _m, v=v: self._doc_state(v))
         doc.contentsChanged.connect(lambda v=v: v is self.view and self._count_timer.start())
         doc.undoAvailable.connect(lambda _a, v=v: v is self.view and self._update_undo())
@@ -627,6 +679,7 @@ class MainWindow(QMainWindow):
         return v
 
     def _tab_changed(self, _i):
+        self.refresh_nav()
         if self.view is None:
             self.stack.setCurrentWidget(self.welcome_host)
             self._build_welcome()
@@ -1374,6 +1427,7 @@ class MainWindow(QMainWindow):
         for v in self.views():
             self._drop_recovery(v)
         self.settings.setValue("window/state", self.saveState())
+        self.stop_reading()
         if self.find_dlg:
             self.find_dlg.close()
         e.accept()
@@ -1465,6 +1519,396 @@ class MainWindow(QMainWindow):
             self._doc_state(v)
             v.show_info("Documento recuperado de la copia automática. Revisa que esté todo y guárdalo.", self.pal)
 
+    # ================================================================ navegación e índice
+    def _build_nav(self):
+        self.nav_dock = QDockWidget("Navegación", self)
+        self.nav_dock.setObjectName("nav")
+        self.nav_dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(6, 6, 6, 6)
+        self.nav_tree = QTreeWidget()
+        self.nav_tree.setHeaderHidden(True)
+        self.nav_tree.itemClicked.connect(self._nav_go)
+        self.nav_tree.itemActivated.connect(self._nav_go)
+        lay.addWidget(self.nav_tree, 1)
+        self.nav_empty = QLabel("Los títulos del documento aparecen aquí.\nUsa los estilos «Título 1», «Título 2» "
+                                "y «Título 3» (Ctrl+1, Ctrl+2, Ctrl+3) para que salgan.")
+        self.nav_empty.setWordWrap(True)
+        self.nav_empty.setObjectName("muted")
+        lay.addWidget(self.nav_empty)
+        self.nav_dock.setWidget(w)
+        self.nav_dock.setMinimumWidth(220)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.nav_dock)
+        self.nav_dock.hide()
+        self.nav_dock.visibilityChanged.connect(lambda on: on and self.refresh_nav())
+
+    @staticmethod
+    def headings(doc, levels=(1, 2, 3), with_title=False):
+        """[(nivel, texto, bloque)] de los títulos del documento."""
+        out = []
+        b = doc.begin()
+        while b.isValid():
+            bf = b.blockFormat()
+            key = bf.property(S.STYLE_PROP)
+            lvl = bf.headingLevel()
+            if with_title and key == "title":
+                lvl = 0
+            text = b.text().replace("\ufffc", "").strip()
+            if text and not bf.property(S.TOC_PROP) and ((lvl in levels) or (with_title and key == "title")):
+                out.append((lvl, text, b))
+            b = b.next()
+        return out
+
+    def refresh_nav(self):
+        if not self.nav_dock.isVisible():
+            return
+        self.nav_tree.clear()
+        ed = self.ed
+        hs = self.headings(ed.document(), with_title=True) if ed else []
+        stack = []
+        for lvl, text, b in hs:
+            while stack and stack[-1][0] >= lvl:
+                stack.pop()
+            it = QTreeWidgetItem([text])
+            it.setData(0, Qt.UserRole, b.blockNumber())
+            it.setToolTip(0, text)
+            if lvl <= 1:
+                f = it.font(0)
+                f.setBold(True)
+                it.setFont(0, f)
+            (stack[-1][1].addChild(it) if stack else self.nav_tree.addTopLevelItem(it))
+            stack.append((lvl, it))
+        self.nav_tree.expandAll()
+        self.nav_tree.setVisible(bool(hs))
+        self.nav_empty.setVisible(not hs)
+
+    def _nav_go(self, item, _col=0):
+        ed = self.ed
+        if not ed:
+            return
+        b = ed.document().findBlockByNumber(item.data(0, Qt.UserRole))
+        if b.isValid():
+            ed.scroll_to_block(b)
+
+    def _page_of(self, ed, block):
+        _, ph = ed.page_px()
+        y = ed.document().documentLayout().blockBoundingRect(block).top()
+        return int(y // ph) + 1
+
+    def _toc_block_format(self, ed, lvl):
+        bf = S.default_block_format()
+        bf.setProperty(S.TOC_PROP, lvl)
+        bf.setBottomMargin(4 * S.PX_PER_PT)
+        bf.setLeftMargin((lvl - 1) * 18)
+        pw, _ = ed.page_px()
+        t, r, b_, l = ed.page["margins"]
+        width = pw - (l + r) * headfoot.MM - 2 - (lvl - 1) * 18    # la tabulación cuenta desde la sangría
+        from PySide6.QtGui import QTextOption
+        bf.setTabPositions([QTextOption.Tab(width, QTextOption.RightTab)])
+        return bf
+
+    def _write_toc(self, ed, c, hs):
+        base = ed.document().defaultFont()
+        for k, (lvl, text, _b) in enumerate(hs):
+            if k:
+                c.insertBlock()
+            c.setBlockFormat(self._toc_block_format(ed, lvl))
+            cf = S.char_format_for("normal", base)
+            if lvl == 1:
+                cf.setFontWeight(QFont.DemiBold)
+            c.setBlockCharFormat(cf)
+            c.insertText(f"{text}\t0", cf)
+
+    def _fix_toc_numbers(self, ed):
+        """Pone en cada línea del índice la página de su título (después de colocar el índice)."""
+        doc = ed.document()
+        hs = self.headings(doc)
+        toc = []
+        b = doc.begin()
+        while b.isValid():
+            if b.blockFormat().property(S.TOC_PROP):
+                toc.append(b)
+            b = b.next()
+        for _ in range(2):          # dos pasadas: el propio índice puede mover páginas
+            for tb, (_l, _t, hb) in zip(toc, hs):
+                txt = tb.text()
+                i = txt.rfind("\t")
+                if i < 0:
+                    continue
+                num = str(self._page_of(ed, hb))
+                if txt[i + 1:] == num:
+                    continue
+                c = QTextCursor(tb)
+                c.setPosition(tb.position() + i + 1)
+                c.setPosition(tb.position() + len(txt), QTextCursor.KeepAnchor)
+                c.insertText(num, c.charFormat())
+
+    def insert_toc(self):
+        ed = self.ed
+        hs = self.headings(ed.document())
+        if not hs:
+            QMessageBox.information(self, APP, "El documento no tiene títulos. Pon los títulos con los estilos "
+                                               "«Título 1», «Título 2» o «Título 3» y vuelve a probar.")
+            return
+        if self._find_toc(ed.document()):
+            self.update_toc()
+            return
+        c = ed.textCursor()
+        c.clearSelection()
+        c.beginEditBlock()
+        if c.block().text().strip():
+            c.movePosition(QTextCursor.EndOfBlock)
+            c.insertBlock(S.default_block_format())
+        S.apply_style(c, "normal", ed.document().defaultFont())
+        cf = S.char_format_for("normal", ed.document().defaultFont())
+        cf.setFontPointSize(16)
+        cf.setForeground(QColor("#2f5496"))
+        c.insertText("Índice", cf)
+        c.insertBlock(S.default_block_format())
+        self._write_toc(ed, c, hs)
+        c.insertBlock(S.default_block_format())
+        c.setBlockCharFormat(S.char_format_for("normal", ed.document().defaultFont()))
+        c.endEditBlock()
+        c.joinPreviousEditBlock()
+        self._fix_toc_numbers(ed)
+        c.endEditBlock()
+        ed.setTextCursor(c)
+        self.statusBar().showMessage("Índice insertado. Si cambias los títulos, usa Herramientas › Actualizar "
+                                     "índice.", 8000)
+
+    @staticmethod
+    def _find_toc(doc):
+        """(primer bloque, último bloque) del índice, o None."""
+        b = doc.begin()
+        first = last = None
+        while b.isValid():
+            if b.blockFormat().property(S.TOC_PROP):
+                if first is None:
+                    first = b
+                last = b
+            elif first is not None:
+                break
+            b = b.next()
+        return (first, last) if first is not None else None
+
+    def update_toc(self):
+        ed = self.ed
+        doc = ed.document()
+        rng = self._find_toc(doc)
+        if not rng:
+            self.insert_toc()
+            return
+        hs = self.headings(doc)
+        first, last = rng
+        c = QTextCursor(doc)
+        c.beginEditBlock()
+        c.setPosition(first.position())
+        c.setPosition(last.position() + last.length() - 1, QTextCursor.KeepAnchor)
+        c.removeSelectedText()
+        if hs:
+            self._write_toc(ed, c, hs)
+        c.endEditBlock()
+        c.joinPreviousEditBlock()
+        self._fix_toc_numbers(ed)
+        c.endEditBlock()
+        self.statusBar().showMessage("Índice actualizado.", 5000)
+
+    # ================================================================ encabezado, propiedades y plantillas
+    def header_footer(self, focus="header"):
+        v = self.view
+        if not v:
+            return
+        title = (v.page.get("props") or {}).get("title") or os.path.splitext(v.name)[0]
+        head, foot = headfoot.effective(v.page)
+        dlg = HeaderFooterDialog(self, head, foot, title, focus)
+        if dlg.exec() != HeaderFooterDialog.Accepted:
+            return
+        head, foot = dlg.values()
+        new = Page(**v.page)
+        new["header"], new["footer"] = head, foot
+        new["page_numbers"] = False
+        if foot[1].strip() == "{p}" and not foot[0].strip() and not foot[2].strip():
+            new["page_numbers"], new["footer"] = True, ["", "", ""]
+        if dict(new) == dict(v.page):
+            return
+        v.ed.page = new
+        v.ed.viewport().update()
+        v.doc.setModified(True)
+
+    def doc_properties(self):
+        v = self.view
+        words = len(re.findall(r"\w+", v.doc.toPlainText()))
+        info = [("Archivo", v.path or "(sin guardar)"), ("Páginas", str(v.ed.page_count())),
+                ("Palabras", f"{words:,}".replace(",", "."))]
+        dlg = PropertiesDialog(self, v.page.get("props") or {}, info)
+        if dlg.exec() != PropertiesDialog.Accepted:
+            return
+        props = dlg.values()
+        if props != (v.page.get("props") or {}):
+            new = Page(**v.page)
+            new["props"] = props
+            v.ed.page = new
+            v.doc.setModified(True)
+
+    def new_from_template(self):
+        dlg = TemplateDialog(self, templates.TEMPLATES)
+        if dlg.exec() != TemplateDialog.Accepted or not dlg.key():
+            return None
+        built = templates.build(dlg.key())
+        if not built:
+            return None
+        doc, page = built
+        name = next(n for k, n, _d in templates.TEMPLATES if k == dlg.key())
+        cur = self.view
+        if cur and self.tabs.count() == 1 and cur.path is None and not cur.doc.isModified() \
+                and not cur.doc.toPlainText().strip():
+            self._remove_view(cur)
+        v = self.add_view(doc, page, None, name)
+        b = doc.begin()
+        while b.isValid() and b.text() != templates.TOC_MARK:
+            b = b.next()
+        if b.isValid():           # la plantilla lleva el índice ya hecho
+            c = QTextCursor(b)
+            c.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            c.removeSelectedText()
+            v.ed.setTextCursor(c)
+            self.insert_toc()
+            doc.clearUndoRedoStacks()
+            doc.setModified(False)
+            v.ed.setTextCursor(QTextCursor(doc))
+        return v
+
+    # ================================================================ copiar formato, ordenar y autocorrección
+    def toggle_painter(self, on):
+        ed = self.ed
+        if not ed:
+            return
+        if on:
+            c = ed.textCursor()
+            cf = c.charFormat()
+            if not c.hasSelection() and c.atBlockStart() and c.block().length() > 1:
+                nc = QTextCursor(c)
+                nc.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor)
+                cf = nc.charFormat()
+            ed.start_painter(cf)
+            self.statusBar().showMessage("Selecciona el texto al que quieres dar este formato (Esc para cancelar).",
+                                         6000)
+        else:
+            ed.paint_fmt = None
+            ed.viewport().setCursor(Qt.IBeamCursor)
+        ed.setFocus()
+
+    def toggle_autocorrect(self, on):
+        self.auto_on = on
+        self.settings.setValue("autocorrect", on)
+        for v in self.views():
+            v.ed.autocorrect = on
+
+    def sort_paragraphs(self, reverse):
+        ed = self.ed
+        doc = ed.document()
+        c = ed.textCursor()
+        b1, b2 = doc.findBlock(c.selectionStart()), doc.findBlock(c.selectionEnd())
+        if not c.hasSelection() or b1 == b2:
+            QMessageBox.information(self, APP, "Selecciona los párrafos que quieres ordenar.")
+            return
+        blocks = []
+        b = b1
+        while b.isValid():
+            if QTextCursor(b).currentTable():
+                QMessageBox.information(self, APP, "Para ordenar, la selección no puede incluir tablas.")
+                return
+            blocks.append(b)
+            if b == b2:
+                break
+            b = b.next()
+        if c.selectionEnd() == b2.position() and len(blocks) > 1:
+            blocks.pop()          # la selección acaba al principio del último: ese no cuenta
+        from PySide6.QtGui import QTextDocumentFragment
+        items = []
+        for b in blocks:
+            sc = QTextCursor(b)
+            sc.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            key = unicodedata.normalize("NFD", b.text()).encode("ascii", "ignore").decode().casefold().strip()
+            items.append((key, QTextDocumentFragment(sc), b.blockFormat(), b.charFormat()))
+        order = sorted(items, key=lambda x: x[0], reverse=reverse)
+        first_num = blocks[0].blockNumber()
+        c.beginEditBlock()
+        for i, (_k, frag, bf, cf) in enumerate(order):
+            tb = doc.findBlockByNumber(first_num + i)
+            sc = QTextCursor(tb)
+            sc.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            sc.removeSelectedText()
+            sc.setBlockFormat(bf)
+            sc.setBlockCharFormat(cf)
+            sc.insertFragment(frag)
+        c.endEditBlock()
+        self.statusBar().showMessage(f"{len(order)} párrafos ordenados.", 5000)
+
+    # ================================================================ voz y pantalla completa
+    def read_aloud(self):
+        ed = self.ed
+        c = ed.textCursor()
+        if c.hasSelection():
+            text = c.selectedText()
+        else:
+            text = ed.document().toPlainText()[c.position():]
+        text = text.replace("\u2029", "\n").replace("\u2028", "\n").replace("\ufffc", " ").strip()
+        if not text:
+            self.statusBar().showMessage("No hay texto que leer desde el cursor.", 5000)
+            return
+        if not speech.speak(text):
+            QMessageBox.information(self, APP, "No se ha encontrado ninguna voz de Windows para leer en voz alta"
+                                    + (f":\n{speech.error()}" if speech.error() else "."))
+            return
+        self.statusBar().showMessage(f"Leyendo con la voz «{speech.voice_name()}»… (Herramientas › Detener la "
+                                     "lectura)", 8000)
+
+    def stop_reading(self):
+        speech.stop()
+
+    def dictate(self):
+        ed = self.ed
+        ed.setFocus()
+
+        def press():
+            try:
+                import ctypes
+                u = ctypes.windll.user32
+                u.keybd_event(0x5B, 0, 0, 0)
+                u.keybd_event(0x48, 0, 0, 0)
+                u.keybd_event(0x48, 0, 2, 0)
+                u.keybd_event(0x5B, 0, 2, 0)
+            except Exception:
+                QMessageBox.information(self, APP, "Pulsa Windows + H para dictar.")
+        QTimer.singleShot(150, press)
+        self.statusBar().showMessage("Dictado de Windows: habla y el texto aparecerá donde está el cursor.", 8000)
+
+    def toggle_fullscreen(self, on):
+        if on == self.isFullScreen():
+            self.a_full.setChecked(on)
+            return
+        self._full_state = getattr(self, "_full_state", None)
+        if on:
+            self._full_state = (self.isMaximized(), [tb.isVisible() for tb in self.findChildren(QToolBar)])
+            for tb in self.findChildren(QToolBar):
+                tb.hide()
+            self.menuBar().hide()
+            self.showFullScreen()
+            self.statusBar().showMessage("Pantalla completa: pulsa F11 o Esc para salir.", 6000)
+        else:
+            self.menuBar().show()
+            vis = self._full_state[1] if self._full_state else []
+            for tb, was in zip(self.findChildren(QToolBar), vis or [True] * 99):
+                tb.setVisible(was)
+            if self._full_state and self._full_state[0]:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        self._esc.setEnabled(on)
+        self.a_full.setChecked(on)
+
     # ================================================================ ayuda
     def show_shortcuts(self):
         rows = [("Formato", ""), ("Negrita / cursiva / subrayado", "Ctrl+B / Ctrl+I / Ctrl+U"),
@@ -1476,7 +1920,10 @@ class MainWindow(QMainWindow):
                 ("Enlace", "Ctrl+K"), ("Abrir un enlace", "Ctrl + clic"),
                 ("", ""), ("Documento", ""), ("Buscar / reemplazar", "Ctrl+F  /  Ctrl+H"),
                 ("Siguiente falta de ortografía", "F7"), ("Pegar sin formato", "Ctrl+Mayús+V"),
-                ("Exportar a PDF", "Ctrl+Mayús+E"), ("Imprimir", "Ctrl+P")]
+                ("Exportar a PDF", "Ctrl+Mayús+E"), ("Imprimir", "Ctrl+P"),
+                ("", ""), ("Herramientas", ""), ("Copiar formato", "Ctrl+Mayús+C"),
+                ("Leer en voz alta", "Ctrl+Mayús+Espacio"), ("Nuevo desde plantilla", "Ctrl+Mayús+N"),
+                ("Pantalla completa", "F11"), ("Encabezado y pie", "doble clic en el margen de arriba o de abajo")]
         html = "<table cellspacing='0' cellpadding='3'>"
         for a, b in rows:
             if a and not b:

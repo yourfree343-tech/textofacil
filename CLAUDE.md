@@ -10,6 +10,9 @@ Toda la interfaz va en español. Python 3.11 + PySide6 + python-docx + comtypes.
 - Pruebas: `tests\prueba_auto.py <carpeta>` (sin pantalla; `PYTHONIOENCODING=utf-8`). Debe terminar con `TODO OK`.
   Usa `TEXTOFACIL_INI` (ajustes) y cambia `LOCALAPPDATA` (recuperación) para no tocar lo real.
   `TEXTOFACIL_SIN_CORRECTOR=1` arranca sin el corrector de Windows.
+- `tests\prueba_novedades.py <carpeta>`: lo de la 1.1 (encabezado y pie, índice, navegación, autocorrección, copiar
+  formato, ordenar, sombreado de celdas, propiedades, plantillas, voz). Debe terminar con `TODO OK`.
+  `QTest.keyClicks` se cae (sale con 127, sin traza) si el texto lleva letras con tilde: usa solo ASCII.
 - Las capturas en modo offscreen salen sin letras: para ver la interfaz real abre la ventana y usa `grab()`.
 - Diagnóstico del .exe: `dist\TextoFacil\TextoFacil.exe --diagnostico salida.txt` (DOCX, ODT, TXT, MD, HTML, PDF, corrector).
 - El .exe guarda los fallos en `%TEMP%\TextoFacil-error.txt`.
@@ -18,7 +21,12 @@ Toda la interfaz va en español. Python 3.11 + PySide6 + python-docx + comtypes.
 
 ## Estructura (`textofacil/`)
 - `editor.py`: `PageEdit` (QTextEdit con vista de páginas, listas, tablas, imágenes, menú contextual con ortografía).
-- `docxio.py`: lector y escritor de .docx propios sobre python-docx (`Page` = tamaño, márgenes, número de página).
+- `docxio.py`: lector y escritor de .docx propios sobre python-docx (`Page` = tamaño, márgenes, número de página,
+  `header`/`footer` = tres textos con {p} {n} {fecha}, `props` = propiedades del documento).
+- `headfoot.py`: dibuja encabezado y pie (editor, PDF e impresión) y los puntos del índice (Qt no dibuja líderes de
+  tabulación). Las letras se dan en píxeles (`setPixelSize`): en puntos salen enormes en el PDF escalado.
+- `templates.py` (plantillas), `speech.py` (voz de Windows, copiado de PDFácil).
+- Índice: párrafos con `S.TOC_PROP` (nivel) y una tabulación derecha; en Word, estilos «toc N» con puntos.
 - `styles.py`: estilos de párrafo (`STYLES`), equivalentes a los de Word; la clave va en la propiedad `STYLE_PROP` del bloque.
 - `fileio.py`: abrir/guardar todos los formatos, PDF e impresión (`render_pages`).
 - `main_window.py` (ventana, barras, recuperación en `%LOCALAPPDATA%\TextoFacil\recuperacion`), `dialogs.py`.

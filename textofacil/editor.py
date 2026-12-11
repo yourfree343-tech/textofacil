@@ -5,6 +5,7 @@ en páginas y repite los márgenes del marco raíz en cada una. QTextEdit borra 
 recalcula el ancho (al redimensionar), así que se vuelve a poner en `_fix_page`. Las páginas se pintan
 seguidas; entre una y otra se dibuja una franja gris encima del margen, que siempre está vacío.
 """
+import re
 import webbrowser
 
 from PySide6.QtCore import QEvent, QSizeF, Qt, QTimer, QUrl, Signal
@@ -12,11 +13,20 @@ from PySide6.QtGui import (QColor, QFont, QImage, QPainter, QSyntaxHighlighter, 
                            QTextDocument, QTextFormat, QTextImageFormat, QTextListFormat)
 from PySide6.QtWidgets import QTextEdit
 
-from . import docxio
+from . import docxio, headfoot
 from . import styles as S
 
 MM = 96 / 25.4
 GAP = 18
+
+# autocorrección: lo que se cambia al pulsar espacio, Intro o Tab detrás de una palabra
+AUTO_TOKENS = {"(c)": "©", "(C)": "©", "(r)": "®", "(R)": "®", "(tm)": "™", "(TM)": "™", "->": "→", "<-": "←",
+               "=>": "⇒", "--": "–", "1/2": "½", "1/4": "¼", "3/4": "¾"}
+ABBREV = {"etc.", "pág.", "págs.", "p.", "ej.", "aprox.", "núm.", "n.º", "tel.", "sr.", "sra.", "srta.", "dr.", "dra.",
+          "vs.", "art.", "cap.", "vol.", "av.", "avda.", "c/.", "d.", "dña.", "ud.", "uds.", "fig.", "s.a.", "s.l."}
+OPENERS = "¿¡\"'«“‘(["
+LOWER = "abcdefghijklmnopqrstuvwxyzáéíóúüñç"
+UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZÁÉÍÓÚÜÑÇ"
 
 
 class SpellHighlighter(QSyntaxHighlighter):
@@ -44,6 +54,8 @@ DOC_EXT = (".docx", ".doc", ".odt", ".txt", ".md", ".html", ".htm")
 class PageEdit(QTextEdit):
     pagesChanged = Signal()
     openRequested = Signal(str)      # documento arrastrado encima: se abre en otra pestaña
+    headerRequested = Signal(str)    # doble clic en el margen de arriba o de abajo: «header» o «footer»
+    painterDone = Signal()           # se ha aplicado «Copiar formato»
 
     def __init__(self, doc, page, speller=None, pal=None):
         super().__init__()
@@ -63,6 +75,8 @@ class PageEdit(QTextEdit):
         self.setCursorWidth(2)
         self.highlighter = SpellHighlighter(doc, speller) if speller else None
         self._pages = 0
+        self.autocorrect = True
+        self.paint_fmt = None        # formato copiado con «Copiar formato», pendiente de aplicar
         doc.contentsChanged.connect(self._contents_changed)
         doc.documentLayout().documentSizeChanged.connect(lambda *_: self._check_pages())
         self.apply_page()
@@ -159,7 +173,32 @@ class PageEdit(QTextEdit):
         end = n * ph - off
         if end < self.viewport().height():
             p.fillRect(0, int(end), w, self.viewport().height() - int(end) + 1, canvas)
+        vh = self.viewport().height()
+        headfoot.draw_leaders(p, self.document(), off, off + vh, -off)
+        if headfoot.has_any(self.page):
+            fam = self.document().defaultFont().family()
+            for k in range(n):
+                top = k * ph - off
+                if top + ph < 0 or top > self.viewport().height():
+                    continue
+                headfoot.draw(p, self.page, k, n, fam, top=top, color="#6b7280")
         p.end()
+
+    def scroll_to_block(self, block):
+        c = QTextCursor(block)
+        self.setTextCursor(c)
+        y = self.document().documentLayout().blockBoundingRect(block).top()
+        self.verticalScrollBar().setValue(int(max(0, y - 30)))
+        self.setFocus()
+
+    def mouseDoubleClickEvent(self, e):
+        _, ph = self.page_px()
+        y = e.position().y() + self.verticalScrollBar().value()
+        area = headfoot.area_at(self.page, y % ph)
+        if area:
+            self.headerRequested.emit(area)
+            return
+        super().mouseDoubleClickEvent(e)
 
     # ================================================================ teclado y ratón
     def leave_link(self):
@@ -195,6 +234,15 @@ class PageEdit(QTextEdit):
         if k in (Qt.Key_Return, Qt.Key_Enter) and e.modifiers() & Qt.ControlModifier:
             self.insert_page_break()
             return
+        if k == Qt.Key_Escape and self.paint_fmt is not None:
+            self.paint_fmt = None
+            self.viewport().setCursor(Qt.IBeamCursor)
+            self.painterDone.emit()
+            return
+        if self.autocorrect and k in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab) \
+                and not (e.modifiers() & Qt.ControlModifier) and not cur.hasSelection():
+            if not (k == Qt.Key_Tab and cur.currentList() and cur.atBlockStart()):
+                self.auto_correct()
         if k in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
             key = cur.blockFormat().property(S.STYLE_PROP)
             at_end = cur.atBlockEnd()
@@ -208,6 +256,68 @@ class PageEdit(QTextEdit):
             return
         super().keyPressEvent(e)
 
+    def auto_correct(self):
+        """Corrige la palabra que acaba justo antes del cursor (como la autocorrección de Word)."""
+        c = self.textCursor()
+        b = c.block()
+        pos = c.positionInBlock()
+        text = b.text()[:pos]
+        m = re.search(r"(\S+)$", text)
+        if not m:
+            return
+        word, start = m.group(1), m.start(1)
+        new = AUTO_TOKENS.get(word, word)
+        if new == word:
+            for k, v in (("(c)", "©"), ("(r)", "®"), ("(tm)", "™")):
+                new = new.replace(k, v)
+            if new.endswith("...") and not new.endswith("...."):
+                new = new[:-3] + "…"
+            lead = len(new) - len(new.lstrip(OPENERS))
+            core = new[lead:]
+            plain = not re.search(r"[\d@/\\_]|\.\w|://", core)
+            # DOs MAyúsculas al principio
+            if plain and len(core) >= 3 and core[0] in UPPER and core[1] in UPPER and core[2] in LOWER \
+                    and all(ch in LOWER for ch in core[2:].rstrip(".,;:!?)»\"'")):
+                core = core[0] + core[1].lower() + core[2:]
+            # mayúscula al empezar una frase
+            if plain and core[:1] in LOWER:
+                before = text[:start].rstrip()
+                prev = before.split()[-1].lower() if before.split() else ""
+                if not before.strip(OPENERS + " ") or (before[-1:] in ".!?" and not before.endswith("...")
+                                                       and prev not in ABBREV):
+                    core = core[0].upper() + core[1:]
+            new = new[:lead] + core
+        if new == word:
+            return
+        r = QTextCursor(b)
+        r.setPosition(b.position() + start)
+        fmt = QTextCursor(r)
+        fmt.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor)
+        cf = fmt.charFormat()
+        r.setPosition(b.position() + pos, QTextCursor.KeepAnchor)
+        r.beginEditBlock()
+        r.insertText(new, cf)
+        r.endEditBlock()
+
+    def start_painter(self, cf):
+        self.paint_fmt = QTextCharFormat(cf)
+        self.paint_fmt.setAnchor(False)
+        self.paint_fmt.setAnchorHref("")
+        self.viewport().setCursor(Qt.CrossCursor)
+
+    def apply_painter(self):
+        cf = self.paint_fmt
+        self.paint_fmt = None
+        self.viewport().setCursor(Qt.IBeamCursor)
+        c = self.textCursor()
+        if not c.hasSelection():
+            c.select(QTextCursor.WordUnderCursor)
+        if c.hasSelection():
+            c.beginEditBlock()
+            c.setCharFormat(cf)
+            c.endEditBlock()
+        self.painterDone.emit()
+
     @staticmethod
     def _normal_block(bf):
         nb = S.default_block_format()
@@ -217,14 +327,20 @@ class PageEdit(QTextEdit):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and e.modifiers() & Qt.ControlModifier:
             href = self.anchorAt(e.position().toPoint())
-            if href:
+            if href and not href.startswith("#"):
                 webbrowser.open(href)
                 return
         super().mouseReleaseEvent(e)
+        if e.button() == Qt.LeftButton and self.paint_fmt is not None:
+            self.apply_painter()
 
     def mouseMoveEvent(self, e):
         href = self.anchorAt(e.position().toPoint())
-        self.viewport().setCursor(Qt.PointingHandCursor if href and e.modifiers() & Qt.ControlModifier else Qt.IBeamCursor)
+        if self.paint_fmt is not None:
+            self.viewport().setCursor(Qt.CrossCursor)
+        else:
+            self.viewport().setCursor(Qt.PointingHandCursor if href and e.modifiers() & Qt.ControlModifier
+                                      else Qt.IBeamCursor)
         if href:
             self.setToolTip(f"{href}\nCtrl + clic para abrir")
         else:
@@ -398,6 +514,10 @@ class PageEdit(QTextEdit):
                              ("Combinar celdas", lambda: self.table_op("merge")),
                              ("Dividir celda", lambda: self.table_op("split")),
                              (None, None),
+                             ("Color de fondo de las celdas…", lambda: self.table_op("shade")),
+                             ("Quitar el color de fondo", lambda: self.table_op("unshade")),
+                             ("Mostrar u ocultar los bordes", lambda: self.table_op("borders")),
+                             (None, None),
                              ("Eliminar tabla", lambda: self.table_op("del_table"))):
                 if text is None:
                     tm.addSeparator()
@@ -455,6 +575,36 @@ class PageEdit(QTextEdit):
                 t.mergeCells(c)
         elif op == "split":
             t.splitCell(r, col, 1, 1)
+        elif op in ("shade", "unshade"):
+            color = None
+            if op == "shade":
+                from PySide6.QtWidgets import QColorDialog
+                color = QColorDialog.getColor(QColor("#d9e2f3"), self, "Color de fondo de las celdas")
+                if not color.isValid():
+                    return
+            if c.hasSelection():
+                r0, nr, c0, nc = c.selectedTableCells()
+                if nr <= 0:
+                    r0, nr, c0, nc = r, 1, col, 1
+            else:
+                r0, nr, c0, nc = r, 1, col, 1
+            c.beginEditBlock()
+            for rr in range(r0, r0 + nr):
+                for cc in range(c0, c0 + nc):
+                    cell_ = t.cellAt(rr, cc)
+                    f = cell_.format().toTableCellFormat()
+                    if color is None:
+                        f.clearBackground()
+                    else:
+                        f.setBackground(color)
+                    cell_.setFormat(f)
+            c.endEditBlock()
+        elif op == "borders":
+            f = t.format()
+            on = f.border() <= 0
+            f.setBorder(1 if on else 0)
+            f.setBorderBrush(QColor("#000000"))
+            t.setFormat(f)
         elif op == "del_table":
             tc = QTextCursor(self.document())
             tc.setPosition(t.firstPosition() - 1)

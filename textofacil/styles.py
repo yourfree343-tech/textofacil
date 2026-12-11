@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextFormat
 
 STYLE_PROP = QTextFormat.UserProperty + 1      # clave del estilo guardada en el formato del bloque
+TOC_PROP = QTextFormat.UserProperty + 2        # nivel (1-3) de una línea del índice
 PX_PER_PT = 96 / 72
 LH_PROPORTIONAL = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
 LH_MINIMUM = QTextBlockFormat.LineHeightTypes.MinimumHeight.value

@@ -34,6 +34,13 @@ def diagnostico(out):
         lines.append(f"PDF: {n} página(s), {os.path.getsize(pdf)} bytes")
         os.remove(pdf)
         os.rmdir(folder)
+        from textofacil import speech, templates
+        from textofacil.docxio import read_docx, write_docx
+        pg = Page(header=["Encabezado", "", "{fecha}"], footer=["", "", "Página {p} de {n}"])
+        _d, p2, _w = read_docx(write_docx(doc, pg))
+        lines.append(f"Encabezado y pie: {p2['header'] == pg['header'] and p2['footer'] == pg['footer']}")
+        lines.append(f"Plantillas: {sum(1 for k, _n, _d in templates.TEMPLATES if templates.build(k))}")
+        lines.append(f"Voz: {speech.voice_name() or 'no disponible: ' + str(speech.error())}")
         sp = spell.get()
         lines.append(f"Corrector: {sp.tag if sp else 'no disponible: ' + str(spell.error())}")
         if sp:
