@@ -14,6 +14,9 @@
 - **Leer en voz alta** con la voz de Windows y **dictar** con el dictado de Windows (Windows + H).
 - **Propiedades del documento** (título, asunto, autor, palabras clave) y **pantalla completa** (F11).
 - Las tabulaciones de los párrafos se conservan al abrir y guardar en Word.
+- **Abre y guarda OpenDocument (.odt)**, el formato de LibreOffice, con todo: títulos, listas, tablas, imágenes,
+  enlaces, página, encabezado y pie, y propiedades. Antes solo lo guardaba, y perdía los títulos y la página.
+  Los .odt de TextoFácil también se abren en Word.
 
 ## 1.0.0
 Primera versión de TextoFácil, procesador de textos:

@@ -22,12 +22,9 @@ def diagnostico(out):
         for ext in (".docx", ".odt", ".txt", ".md", ".html"):
             pth = os.path.join(folder, "diag" + ext)
             fileio.save_file(doc, Page(), pth)
-            if ext != ".odt":
-                d2, _p, w = fileio.open_file(pth)
-                lines.append(f"{ext}: {os.path.getsize(pth)} bytes, texto igual: "
-                             f"{d2.toPlainText().strip() == doc.toPlainText().strip()}")
-            else:
-                lines.append(f"{ext}: {os.path.getsize(pth)} bytes")
+            d2, _p, w = fileio.open_file(pth)
+            lines.append(f"{ext}: {os.path.getsize(pth)} bytes, texto igual: "
+                         f"{d2.toPlainText().strip() == doc.toPlainText().strip()}")
             os.remove(pth)
         pdf = os.path.join(folder, "diag.pdf")
         n = fileio.export_pdf(doc, Page(), pdf)
@@ -39,6 +36,9 @@ def diagnostico(out):
         pg = Page(header=["Encabezado", "", "{fecha}"], footer=["", "", "Página {p} de {n}"])
         _d, p2, _w = read_docx(write_docx(doc, pg))
         lines.append(f"Encabezado y pie: {p2['header'] == pg['header'] and p2['footer'] == pg['footer']}")
+        from textofacil.odtio import read_odt, write_odt
+        _d, p3, _w = read_odt(write_odt(doc, pg))
+        lines.append(f"Encabezado y pie en ODT: {p3['header'] == pg['header'] and p3['footer'] == pg['footer']}")
         lines.append(f"Plantillas: {sum(1 for k, _n, _d in templates.TEMPLATES if templates.build(k))}")
         lines.append(f"Voz: {speech.voice_name() or 'no disponible: ' + str(speech.error())}")
         sp = spell.get()

@@ -29,8 +29,8 @@ El programa busca actualizaciones al iniciarse (se puede desactivar en el menú 
 - Copiar formato, ordenar párrafos, color de fondo de celdas, tablas sin bordes.
 - **Leer en voz alta** y **dictar** con las voces y el dictado de Windows.
 - Buscar y reemplazar, contar palabras, pegar sin formato, propiedades del documento, pantalla completa.
-- **Archivos:** abre y guarda Word (.docx); guarda también en OpenDocument (.odt), texto, Markdown y página web;
-  exporta a PDF e imprime.
+- **Archivos:** abre y guarda Word (.docx) y OpenDocument (.odt, el de LibreOffice); guarda también en texto,
+  Markdown y página web; exporta a PDF e imprime. Lo que se guarda se abre en Word, LibreOffice y Google Docs.
 - Copia automática cada minuto: si el programa o el equipo se cierran de golpe, ofrece recuperar el documento.
 - Varios documentos en pestañas, tema claro y oscuro:
 
@@ -38,7 +38,7 @@ El programa busca actualizaciones al iniciarse (se puede desactivar en el menú 
 
 ### Lo que todavía no hace
 Notas al pie, comentarios, control de cambios, cuadros de texto, imágenes en el encabezado, zoom y
-documentos con varias secciones. Si un .docx tiene algo de esto, TextoFácil lo avisa al abrirlo.
+documentos con varias secciones. Si un .docx o un .odt tiene algo de esto, TextoFácil lo avisa al abrirlo.
 
 ## Desarrollo
 Python 3.11 + PySide6 + python-docx + comtypes (corrector de Windows).

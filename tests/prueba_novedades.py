@@ -23,7 +23,7 @@ from docx import Document  # noqa: E402
 from docx.oxml import OxmlElement  # noqa: E402
 from docx.oxml.ns import qn  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor, QTextFormat, QTextListFormat  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -36,6 +36,13 @@ from textofacil.docxio import Page, read_docx, write_docx  # noqa: E402
 theme.install_spanish(app)
 theme.apply(app, "light")
 fails = []
+
+
+def _blocks(doc):
+    b = doc.begin()
+    while b.isValid():
+        yield b
+        b = b.next()
 
 
 def check(name, ok, extra=""):
@@ -285,6 +292,68 @@ for key, name, _d in templates.TEMPLATES:
 patch(dialogs.TemplateDialog, lambda d: d.list.setCurrentRow(2))
 v = w.new_from_template()
 check("nueva desde plantilla", v is not None and v.name == "Informe" and v.page["footer"][2] == "Página {p} de {n}")
+
+# ------------------------------------------------------------------ OpenDocument (.odt)
+print("OpenDocument")
+from textofacil import odtio  # noqa: E402
+for key, name, _d in templates.TEMPLATES:
+    doc, page = templates.build(key)
+    d8, p8, w8 = odtio.read_odt(odtio.write_odt(doc, page))
+    same = [(b.text(), b.blockFormat().headingLevel()) for b in _blocks(doc)] == \
+           [(b.text(), b.blockFormat().headingLevel()) for b in _blocks(d8)]
+    check(f"plantilla {name} en .odt", same and p8["margins"] == page["margins"] and p8["header"] == page["header"]
+          and p8["footer"] == page["footer"] and not w8)
+pg = Page(header=["Izquierda", "", "{fecha}"], footer=["", "Página {p} de {n}", ""], props={"title": "Uno & dos"})
+_d, p8, _w = odtio.read_odt(odtio.write_odt(fileio.new_document(), pg))
+check("encabezado, pie y propiedades en .odt", p8["header"] == pg["header"] and p8["footer"] == pg["footer"]
+      and p8["props"].get("title") == "Uno & dos", (p8["header"], p8["footer"], p8["props"]))
+# un .odt como los de LibreOffice: listas anidadas, títulos con text:h y estilos con nombre
+LO = """<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content %s office:version="1.3"><office:automatic-styles>
+<style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold" fo:color="#ff0000"/></style:style>
+<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Text_20_body">
+<style:paragraph-properties fo:text-align="center" fo:break-before="page"/></style:style>
+<text:list-style style:name="L1"><text:list-level-style-number text:level="1" style:num-format="1"/>
+<text:list-level-style-bullet text:level="2" text:bullet-char="-"/></text:list-style>
+</office:automatic-styles><office:body><office:text>
+<text:h text:style-name="Heading_20_1" text:outline-level="1">Capítulo</text:h>
+<text:p text:style-name="Text_20_body">Hola <text:span text:style-name="T1">rojo</text:span>   y<text:s text:c="2"/>fin</text:p>
+<text:list text:style-name="L1"><text:list-item><text:p>uno</text:p>
+<text:list><text:list-item><text:p>uno.a</text:p></text:list-item></text:list></text:list-item>
+<text:list-item><text:p>dos</text:p></text:list-item></text:list>
+<text:soft-page-break/><text:p text:style-name="P1">Centrado en otra página</text:p>
+<table:table><table:table-column table:number-columns-repeated="2"/><table:table-row>
+<table:table-cell table:number-columns-spanned="2"><text:p>Junta</text:p></table:table-cell><table:covered-table-cell/>
+</table:table-row><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell>
+<table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table>
+<text:p>Nota<text:note><text:note-body><text:p>al pie</text:p></text:note-body></text:note></text:p>
+</office:text></office:body></office:document-content>""" % odtio.NS_DECL
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as z:
+    z.writestr("mimetype", odtio.MIME)
+    z.writestr("content.xml", LO)
+d9, p9, w9 = odtio.read_odt(buf.getvalue())
+bl = {b.text(): b for b in _blocks(d9)}
+check("título de LibreOffice", bl.get("Capítulo") is not None and bl["Capítulo"].blockFormat().headingLevel() == 1)
+check("espacios de LibreOffice", "Hola rojo y  fin" in bl, list(bl))
+lst = [(b.text(), b.textList().format().indent(), b.textList().format().style()) for b in _blocks(d9) if b.textList()]
+check("listas anidadas de LibreOffice", lst == [("uno", 1, QTextListFormat.ListDecimal),
+                                                ("uno.a", 2, QTextListFormat.ListCircle),
+                                                ("dos", 1, QTextListFormat.ListDecimal)], lst)
+b = bl.get("Centrado en otra página")
+check("salto de página y centrado", b is not None and bool(b.blockFormat().pageBreakPolicy()
+                                                             & QTextFormat.PageBreak_AlwaysBefore)
+      and S.align_name(b.blockFormat().alignment()) == "center")
+t9 = [f for f in d9.rootFrame().childFrames() if hasattr(f, "cellAt")]
+check("tabla con celda combinada", t9 and t9[0].cellAt(0, 1).column() == 0 and t9[0].cellAt(1, 1).column() == 1)
+check("aviso de notas al pie", "notas al pie" in w9, w9)
+path = os.path.join(OUT, "doc.odt")
+fileio.save_file(d9, p9, path)
+with zipfile.ZipFile(path) as z:
+    check("mimetype el primero y sin comprimir", z.namelist()[0] == "mimetype"
+          and z.infolist()[0].compress_type == zipfile.ZIP_STORED)
+    check("títulos como text:h", b"<text:h " in z.read("content.xml"))
+check("abrir .odt desde la ventana", w.open_path(path) is not None)
 
 # ------------------------------------------------------------------ voz
 print("Voz")

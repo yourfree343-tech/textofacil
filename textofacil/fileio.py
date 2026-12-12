@@ -5,15 +5,16 @@ import re
 
 from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, QUrl
 from PySide6.QtGui import (QAbstractTextDocumentLayout, QFont, QPageLayout, QPageSize, QPainter, QPdfWriter,
-                           QTextCursor, QTextDocument, QTextDocumentWriter)
+                           QTextCursor, QTextDocument)
 
-from . import docxio, headfoot
+from . import docxio, headfoot, odtio
 from . import styles as S
 from .docxio import Page
 
 MM = 96 / 25.4
 
-OPEN_FILTER = ("Documentos (*.docx *.txt *.md *.html *.htm);;Word (*.docx);;Texto (*.txt);;Markdown (*.md);;"
+OPEN_FILTER = ("Documentos (*.docx *.odt *.txt *.md *.html *.htm);;Word (*.docx);;OpenDocument (*.odt);;"
+               "Texto (*.txt);;Markdown (*.md);;"
                "Página web (*.html *.htm);;Todos los archivos (*.*)")
 SAVE_FILTERS = ["Documento de Word (*.docx)", "OpenDocument (*.odt)", "Texto sin formato (*.txt)",
                 "Markdown (*.md)", "Página web (*.html)"]
@@ -43,9 +44,14 @@ def open_file(path):
     if ext == ".doc" or data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
         raise OpenError("Es un documento del Word antiguo (.doc). Ábrelo en Word y guárdalo como .docx, "
                         "o usa «Guardar como» en LibreOffice.")
-    if ext == ".odt":
-        raise OpenError("TextoFácil todavía no abre documentos .odt. Guárdalo como .docx en LibreOffice.")
-    if ext == ".docx" or data[:2] == b"PK":
+    if ext == ".odt" or (data[:2] == b"PK" and b"application/vnd.oasis.opendocument.text" in data[:100]):
+        try:
+            doc, page, warnings = odtio.read_odt(data)
+        except Exception as e:
+            raise OpenError(f"El documento OpenDocument está dañado o no se reconoce ({e}).")
+    elif data[:2] == b"PK" and b"application/vnd.oasis.opendocument" in data[:100]:
+        raise OpenError("Es un archivo OpenDocument que no es de texto (hoja de cálculo, presentación…).")
+    elif ext == ".docx" or data[:2] == b"PK":
         try:
             doc, page, warnings = docxio.read_docx(data)
         except Exception as e:
@@ -89,12 +95,7 @@ def save_file(doc, page, path):
     elif ext in (".html", ".htm"):
         data = html_with_images(doc).encode("utf-8")
     elif ext == ".odt":
-        tmp = path + ".guardando"
-        w = QTextDocumentWriter(tmp, b"odf")
-        if not w.write(doc):
-            raise OSError("No se pudo escribir el documento OpenDocument.")
-        os.replace(tmp, path)
-        return
+        data = odtio.write_odt(doc, page)
     else:
         raise ValueError(f"Formato no admitido: {ext}")
     tmp = path + ".guardando"
