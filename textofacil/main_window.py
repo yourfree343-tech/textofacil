@@ -1224,7 +1224,34 @@ class MainWindow(QMainWindow):
             os.startfile(path)
 
     def print_doc(self):
-        """Vista previa propia: el diálogo moderno de Windows 11 no la dibuja en programas de escritorio."""
+        """Cuadro de impresión de Windows con la vista previa de las páginas (winprint)."""
+        from . import winprint
+        v = self.view
+        cache = {}
+
+        class Pages:
+            @staticmethod
+            def count():
+                if "n" not in cache:
+                    cache["n"] = fileio.page_count(v.doc, v.page)
+                return cache["n"]
+
+            @staticmethod
+            def page(i, dpi):
+                return fileio.page_image(v.doc, v.page, i, dpi), (v.page["w"] / 25.4, v.page["h"] / 25.4)
+
+        try:
+            sent = winprint.print_pages(self, v.name, Pages(), landscape=v.page["w"] > v.page["h"])
+        except winprint.Unsupported:
+            return self._print_qt()
+        except Exception as e:
+            QMessageBox.warning(self, APP, f"No se pudo imprimir:\n{e}")
+            return
+        if sent:
+            self.statusBar().showMessage("Enviado a la impresora.", 5000)
+
+    def _print_qt(self):
+        """Impresión de Qt (Windows sin el cuadro moderno)."""
         from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
         v = self.view
         pr = QPrinter(QPrinter.HighResolution)

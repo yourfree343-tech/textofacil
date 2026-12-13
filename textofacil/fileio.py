@@ -1,10 +1,11 @@
 """Abrir y guardar documentos (DOCX, ODT, TXT, Markdown, HTML), exportar a PDF e imprimir."""
 import base64
+import math
 import os
 import re
 
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, QUrl
-from PySide6.QtGui import (QAbstractTextDocumentLayout, QFont, QPageLayout, QPageSize, QPainter, QPdfWriter,
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QRectF, QSizeF, Qt, QUrl
+from PySide6.QtGui import (QAbstractTextDocumentLayout, QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter,
                            QTextCursor, QTextDocument)
 
 from . import docxio, headfoot, odtio
@@ -139,6 +140,21 @@ def print_copy(doc, page):
     docxio.frame_margins(c, page)
     c.setPageSize(QSizeF(page["w"] * MM, page["h"] * MM))
     return c
+
+
+def page_count(doc, page):
+    return print_copy(doc, page).pageCount()
+
+
+def page_image(doc, page, index, dpi):
+    """Una página como imagen a `dpi` (para la vista previa y la impresión de Windows)."""
+    img = QImage(max(1, math.ceil(page["w"] * dpi / 25.4)), max(1, math.ceil(page["h"] * dpi / 25.4)),
+                 QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.white)
+    img.setDotsPerMeterX(round(dpi / 0.0254))
+    img.setDotsPerMeterY(round(dpi / 0.0254))
+    render_pages(doc, page, img, pages=[index])
+    return img
 
 
 def render_pages(doc, page, device, page_numbers=None, pages=None, new_page=None):
