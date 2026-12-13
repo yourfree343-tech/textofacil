@@ -1,5 +1,5 @@
 """TextoFácil: procesador de textos para Windows, compatible con Word."""
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 __author__ = "Agencia Daga"
 __publisher__ = "Agencia Daga"
 APP_NAME = "TextoFácil"

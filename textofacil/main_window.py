@@ -1224,24 +1224,26 @@ class MainWindow(QMainWindow):
             os.startfile(path)
 
     def print_doc(self):
-        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        """Vista previa propia: el diálogo moderno de Windows 11 no la dibuja en programas de escritorio."""
+        from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
         v = self.view
         pr = QPrinter(QPrinter.HighResolution)
         pr.setFullPage(True)
         pr.setPageLayout(fileio.page_layout(v.page))
         pr.setDocName(v.name)
-        n = v.ed.page_count()
-        dlg = QPrintDialog(pr, self)
-        dlg.setWindowTitle("Imprimir")
-        dlg.setMinMax(1, n)
-        dlg.setOption(QPrintDialog.PrintCurrentPage, True)
-        if dlg.exec() != QPrintDialog.Accepted:
-            return
+        dlg = QPrintPreviewDialog(pr, self)
+        dlg.setWindowTitle(f"{APP} - Vista previa de impresión")
+        dlg.resize(max(900, self.width() * 3 // 4), max(700, self.height() * 9 // 10))
+        dlg.paintRequested.connect(lambda p: self._paint_pages(v, p))
+        if dlg.exec():                   # la vista previa se cierra aceptada al imprimir
+            self.statusBar().showMessage("Enviado a la impresora.", 5000)
+
+    def _paint_pages(self, v, pr):
+        from PySide6.QtPrintSupport import QPrinter
         pages = None
         if pr.printRange() == QPrinter.PageRange:
+            n = v.ed.page_count()
             pages = list(range(max(0, pr.fromPage() - 1), min(n, pr.toPage())))
-        elif pr.printRange() == QPrinter.CurrentPage:
-            pages = [v.ed.current_page() - 1]
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             fileio.render_pages(v.doc, v.page, pr, pages=pages)
@@ -1250,7 +1252,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, f"No se pudo imprimir:\n{e}")
             return
         QApplication.restoreOverrideCursor()
-        self.statusBar().showMessage("Enviado a la impresora.", 5000)
 
     # ================================================================ abrir, nuevo y guardar
     def _last_dir(self, key="last_dir"):

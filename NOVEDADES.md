@@ -1,5 +1,9 @@
 # Novedades
 
+## 1.1.1
+- **Vista previa al imprimir**: el cuadro de impresión de Windows 11 decía «Esta aplicación no admite la vista
+  previa de impresión». Ahora Imprimir muestra antes las páginas tal como saldrán, con su encabezado y pie.
+
 ## 1.1.0
 - **Encabezado y pie de página** con texto a la izquierda, en el centro y a la derecha, número de página, «Página X de Y»
   y fecha. Se ven en la página, salen al imprimir y en el PDF, y se guardan y se abren en Word. Doble clic en el margen
